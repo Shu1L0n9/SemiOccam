@@ -1,6 +1,11 @@
-numpy==2.2.3
-scikit_learn==1.6.1
-timm==1.0.15
-torch==2.6.0
-torchvision==0.21.0
-tqdm==4.67.1
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.3
+torch>=2.1
+torchvision>=0.16
+timm>=0.9
+tqdm>=4.66
+# Optional: faster Poisson on graphs with <80k nodes
+# graphlearning>=1.2
+# Optional: CleanSTL-10 via Hugging Face
+# datasets>=2.14
