@@ -1,126 +1,70 @@
 #!/usr/bin/env python3
-"""
-ViT Feature Extraction Script
-Extract image features from pre-trained Vision Transformer models
-"""
+"""Extract frozen DINOv2 ViT-L/14 features for CIFAR-10 / CIFAR-100 / CleanSTL-10."""
 
-import torch
-from timm import create_model
-from tqdm import tqdm
-import hashlib
-import os
+from __future__ import annotations
+
 import argparse
 import sys
-sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+from pathlib import Path
 
-from src.data.data_loader import DatasetLoader
-from src.config.config import config
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from semioccam.data import load_cifar, load_cleanstl10
+from semioccam.defaults import DEFAULTS
+from semioccam.features import extract_dinov2
+
 
 def parse_args():
-    """Parse command line arguments"""
-    parser = argparse.ArgumentParser(description='ViT Feature Extractor')
-    parser.add_argument('--dataset_type', type=str, default='cifar10', 
-                        choices=['stl10', 'cifar10', 'cifar100'], 
-                        help='Dataset type')
-    parser.add_argument('--data_root', type=str, default='./data', 
-                        help='Dataset root directory')
-    parser.add_argument('--batch_size', type=int, default=64, 
-                        help='Batch size')
-    parser.add_argument('--image_size', type=int, default=518, 
-                        help='Image processing size')
-    parser.add_argument('--compute_norm', type=lambda x: x.lower() == 'true', 
-                        default=True, help='Whether to recompute normalization parameters')
-    return parser.parse_args()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--dataset", choices=["cifar10", "cifar100", "cleanstl10"], default="cifar10")
+    p.add_argument("--data-root", type=str, default="./data")
+    p.add_argument("--output", type=str, default=None, help="Output .pt path")
+    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--image-size", type=int, default=DEFAULTS["image_size"])
+    return p.parse_args()
 
-def extract_features():
-    """Extract ViT features"""
+
+def main():
     args = parse_args()
-    
-    # Update configuration
-    config.data.dataset_type = args.dataset_type
-    config.data.data_root = args.data_root
-    config.data.batch_size = args.batch_size
-    config.data.image_size = args.image_size
-    config.data.compute_norm = args.compute_norm
-    
-    # Device configuration
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    save_path = config.data.feature_file
-    model_name = config.vit.model_name
-    
-    # Ensure save directory exists
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
-    
-    # Initialize data loader
-    data_config = {
-        'dataset_type': config.data.dataset_type,
-        'data_root': config.data.data_root,
-        'batch_size': config.data.batch_size,
-        'image_size': config.data.image_size,
-        'compute_norm': config.data.compute_norm
-    }
-    
-    data_loader = DatasetLoader(data_config)
-    train_loader, test_loader = data_loader.get_data_loaders()
-    dataset_info = data_loader.get_dataset_info()
-    
-    print(f"\nDataset Information:")
-    print(f"Dataset: {config.data.dataset_type}")
-    print(f"Train samples: {dataset_info['train_size']}")
-    print(f"Test samples: {dataset_info['test_size']}")
-    print(f"Classes: {dataset_info['num_classes']}")
-    print(f"Image size: {dataset_info['image_size']}")
-    
-    # Load pre-trained model
-    print(f"\nLoading model: {model_name}")
-    model = create_model(model_name, pretrained=True, num_classes=0)
-    model = model.to(device)
-    model.eval()
-    
-    # Extract training set features
-    print("\nExtracting training features...")
-    train_features = []
-    train_labels = []
-    
-    with torch.no_grad():
-        for batch_idx, (images, labels) in enumerate(tqdm(train_loader, desc="Training")):
-            images = images.to(device)
-            features = model(images)
-            train_features.append(features.cpu())
-            train_labels.append(labels)
-    
-    train_features = torch.cat(train_features, dim=0)
-    train_labels = torch.cat(train_labels, dim=0)
-    
-    # Extract test set features
-    print("Extracting test features...")
-    test_features = []
-    test_labels = []
-    
-    with torch.no_grad():
-        for batch_idx, (images, labels) in enumerate(tqdm(test_loader, desc="Testing")):
-            images = images.to(device)
-            features = model(images)
-            test_features.append(features.cpu())
-            test_labels.append(labels)
-    
-    test_features = torch.cat(test_features, dim=0)
-    test_labels = torch.cat(test_labels, dim=0)
-    
-    # Save features
-    print(f"\nSaving features to {save_path}")
-    torch.save({
-        'train_features': train_features,
-        'train_labels': train_labels,
-        'test_features': test_features,
-        'test_labels': test_labels,
-        'dataset_info': dataset_info,
-        'model_name': model_name
-    }, save_path)
-    
-    print(f"Features saved successfully!")
-    print(f"Train features shape: {train_features.shape}")
-    print(f"Test features shape: {test_features.shape}")
+    out = Path(
+        args.output
+        or f"./data/vit/{args.dataset}/{args.dataset}_vit_features.pt"
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    if args.dataset in {"cifar10", "cifar100"}:
+        train_x, train_y, test_x, test_y = load_cifar(args.dataset, args.data_root)
+        print(f"Extracting train ({len(train_x)})...", flush=True)
+        train_features = extract_dinov2(train_x, batch_size=args.batch_size, image_size=args.image_size)
+        print(f"Extracting test ({len(test_x)})...", flush=True)
+        test_features = extract_dinov2(test_x, batch_size=args.batch_size, image_size=args.image_size)
+        info = {"dataset": args.dataset, "num_classes": int(train_y.max()) + 1}
+    else:
+        train_images, train_y, test_images, test_y, meta = load_cleanstl10(args.data_root)
+        print(f"Extracting CleanSTL train ({len(train_images)})...", flush=True)
+        train_features = extract_dinov2(train_images, batch_size=args.batch_size, image_size=args.image_size)
+        print(f"Extracting CleanSTL test ({len(test_images)})...", flush=True)
+        test_features = extract_dinov2(test_images, batch_size=args.batch_size, image_size=args.image_size)
+        info = meta
+
+    torch.save(
+        {
+            "train_features": torch.from_numpy(train_features),
+            "train_labels": torch.from_numpy(train_y.astype("int64")),
+            "test_features": torch.from_numpy(test_features),
+            "test_labels": torch.from_numpy(test_y.astype("int64")),
+            "dataset_info": info,
+            "model_name": DEFAULTS["backbone"],
+        },
+        out,
+    )
+    print(f"Saved {out}")
+    print(f"train {tuple(train_features.shape)} test {tuple(test_features.shape)}")
+
 
 if __name__ == "__main__":
-    extract_features()
+    main()

@@ -1,177 +1,148 @@
-# SemiOccam: A Robust Semi-Supervised Image Recognition Network Using Sparse Labels
+# SemiOccam
 
-Official implementation of SemiOccam: A Robust Semi-Supervised Image Recognition Network Using Sparse Labels.
+Minimal, runnable implementation of **SemiOccam** from the paper:
 
-[![arXiv](https://img.shields.io/badge/arXiv-2506.03582-b31b1b.svg)](https://arxiv.org/abs/2506.03582)
-[![HuggingFace Dataset](https://img.shields.io/badge/dataset%20on-HuggingFace-blue?logo=huggingface)](https://huggingface.co/datasets/Shu1L0n9/CleanSTL-10)
-[![PWC](https://img.shields.io/endpoint.svg?url=https://paperswithcode.com/badge/vitsgmm-a-robust-semi-supervised-image-1/semi-supervised-image-classification-on-cifar-7)](https://paperswithcode.com/sota/semi-supervised-image-classification-on-cifar-7?p=vitsgmm-a-robust-semi-supervised-image-1)
-[![PWC](https://img.shields.io/endpoint.svg?url=https://paperswithcode.com/badge/vitsgmm-a-robust-semi-supervised-image-1/semi-supervised-image-classification-on-stl-3)](https://paperswithcode.com/sota/semi-supervised-image-classification-on-stl-3?p=vitsgmm-a-robust-semi-supervised-image-1)
-[![PWC](https://img.shields.io/endpoint.svg?url=https://paperswithcode.com/badge/vitsgmm-a-robust-semi-supervised-image-1/semi-supervised-image-classification-on-cifar-8)](https://paperswithcode.com/sota/semi-supervised-image-classification-on-cifar-8?p=vitsgmm-a-robust-semi-supervised-image-1)
+> *SemiOccam: A Robust Semi-Supervised Image Recognition Network Using Sparse Labels*
 
-## 🧼 Clean STL-10 Dataset, 🔧 How to Load?
+Public method name: **`SemiOccam`** only.
 
-🎉 We uploaded our cleaned STL-10 dataset to Hugging Face! You can easily load and use it with the 🤗 'datasets' or `webdataset` library.
+Pipeline:
 
-### Data Splits
+1. Freeze **DINOv2 ViT-L/14** and extract CLS features  
+2. Fit **PCA → 256** on the training pool and **L2-normalize**  
+3. Build an **equal-weight 20-NN** undirected graph  
+4. Compute **Poisson soft labels**  
+5. Fit **entropy-weighted shrinkage Gaussians** per class  
 
-* `train_labeled`
-* `train_unlabeled`
-* `test`
+Default hyperparameters (paper): `T=0.25`, `gamma=2`, `eta=0.8`, `lambda=0.01`.
 
+---
 
-### 🥸 Load with datasets library (Recommended, Quick start)
-
-```python
-from datasets import load_dataset
-
-# Login using e.g. `huggingface-cli login` to access this dataset
-ds = load_dataset("Shu1L0n9/CleanSTL-10")
-```
-
-### 🔧 Load with WebDataset
-
-```python
-import webdataset as wds
-from huggingface_hub import HfFileSystem, get_token, hf_hub_url
-
-splits = {'train_labeled': 'train-*.tar', 'train_unlabeled': 'unlabeled-*.tar', 'test': 'test-*.tar'}
-
-# Login using e.g. `huggingface-cli login` to access this dataset
-fs = HfFileSystem()
-files = [fs.resolve_path(path) for path in fs.glob("hf://datasets/Shu1L0n9/CleanSTL-10/" + splits["train_labeled"])]
-urls = [hf_hub_url(file.repo_id, file.path_in_repo, repo_type="dataset") for file in files]
-urls = f"pipe: curl -s -L -H 'Authorization:Bearer {get_token()}' {'::'.join(urls)}"
-
-ds = wds.WebDataset(urls).decode()
-```
-
-> ℹ️ Requires: `webdataset`, `huggingface_hub`
-> Install with:
+## Install
 
 ```bash
-pip install webdataset huggingface_hub
+git clone https://github.com/Shu1L0n9/SemiOccam.git
+cd SemiOccam
+python -m pip install -r requirements.txt
 ```
 
-### 🔑 How to Get Your Hugging Face Token
+First run downloads:
 
-To download from Hugging Face with authentication, you’ll need a **User Access Token**:
+- CIFAR-10 via `torchvision` (under `./data/`)
+- DINOv2 weights via `timm` (cached by torch/timm)
 
-1. Visit [https://huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
-2. Click **“New token”**
-3. Choose a name and select **“Read”** permission
-4. Click **“Generate”**, then copy the token
+GPU is recommended for feature extraction and k-NN. The classifier fit also runs on CPU.
 
-> ⚠️ **Keep your token private** and avoid hardcoding it in shared scripts.
+---
 
-## 📘 Basic SGMM Methods
+## Quick start (CIFAR-10, 4 labels/class, seed 200)
 
-We believe Miller and Uyar’s SGMM method has long been underestimated due to the lack of accessible implementations.  
-To support learning and research, we’ve open-sourced our SGMM implementations in both **Python** and **MATLAB** here:  
-👉 [Semi-Supervised-GMM](https://github.com/Shu1L0n9/Semi-Supervised-GMM)
+From the repository root:
 
-We hope this project not only helps the community grow, but also inspires extensions of SGMM into more domains and applications. 🚀
+```bash
+# 1) Extract frozen DINOv2 features (once; slow on CPU)
+python scripts/extract_features.py --dataset cifar10
+
+# 2) Fit SemiOccam, save classifier, score the official test set
+python scripts/train.py \
+  --dataset cifar10 \
+  --labels-per-class 4 \
+  --seed 200 \
+  --save checkpoints/cifar10_l4_seed200.npz \
+  --pred-out checkpoints/cifar10_l4_seed200_pred.npy
+
+# 3) Fresh process: load checkpoint + features only (no training graph)
+python scripts/evaluate.py \
+  --checkpoint checkpoints/cifar10_l4_seed200.npz \
+  --feature-file data/vit/cifar10/cifar10_vit_features.pt \
+  --compare-pred checkpoints/cifar10_l4_seed200_pred.npy
+```
+
+Artifacts:
+
+| Path | Role |
+|------|------|
+| `data/vit/cifar10/cifar10_vit_features.pt` | Frozen train/test features |
+| `checkpoints/cifar10_l4_seed200.npz` | Deployable classifier (PCA + Gaussians) |
+| `checkpoints/cifar10_l4_seed200_pred.npy` | Test predictions from the training process |
+
+Inference needs **only** the feature file (or a live encoder) and the `.npz` checkpoint.
+
+### Expected numbers
+
+- **This README demo** reports a **single split** (`seed=200`, `L=4`).  
+- The paper table reports the **mean ± std over 10 nested splits** (seeds `200–209`), which for CIFAR-10 at 4 labels/class is about **98.75%** top-1 for SemiOccam.  
+- Do not treat the single-seed demo as the paper mean.
+
+---
+
+## Python API
+
+```python
+from semioccam import SemiOccam
+from semioccam.data import create_label_split
+from semioccam.features import load_feature_file
+
+train_x, train_y, test_x, test_y = load_feature_file("data/vit/cifar10/cifar10_vit_features.pt")
+labeled = create_label_split(train_y, labels_per_class=4, seed=200)
+
+clf = SemiOccam()
+clf.fit(train_x, train_y, labeled)
+clf.save("checkpoints/cifar10_l4_seed200.npz")
+
+clf2 = SemiOccam.load("checkpoints/cifar10_l4_seed200.npz")
+pred = clf2.predict(test_x)   # applies saved PCA automatically
+print((pred == test_y).mean())
+```
+
+---
+
+## Datasets
+
+### CIFAR-10 / CIFAR-100
+
+Downloaded automatically by `torchvision` into `--data-root` (default `./data`).
+
+```bash
+python scripts/extract_features.py --dataset cifar100
+python scripts/train.py --dataset cifar100 --labels-per-class 4 --seed 200 \
+  --save checkpoints/cifar100_l4_seed200.npz
+```
+
+### CleanSTL-10
+
+Deduplicated STL-10 release (train/test exact-hash duplicates removed):
+
+- Dataset: [https://huggingface.co/datasets/Shu1L0n9/CleanSTL-10](https://huggingface.co/datasets/Shu1L0n9/CleanSTL-10)
+- Duplicate index list shipped here: `stl-10_duplicate_indices.csv`
+
+```bash
+python -m pip install datasets
+python scripts/extract_features.py --dataset cleanstl10
+python scripts/train.py --dataset cleanstl10 --labels-per-class 4 --seed 100 \
+  --feature-file data/vit/cleanstl10/cleanstl10_vit_features.pt \
+  --save checkpoints/cleanstl10_l4_seed100.npz
+```
+
+If Hugging Face is unavailable, the loader can rebuild CleanSTL-10 from torchvision STL-10 using `stl-10_duplicate_indices.csv`.
+
+---
+
+## Layout
+
+```
+semioccam/               # library (SemiOccam + helpers)
+scripts/
+  extract_features.py    # DINOv2 feature extraction
+  train.py               # fit + save (+ optional test score)
+  evaluate.py            # load checkpoint and evaluate
+stl-10_duplicate_indices.csv
+requirements.txt
+LICENSE                  # Apache-2.0
+```
+
+---
 
 ## Citation
 
-If you use this code or ideas from our work, please cite:
-
-```bibtex
-@misc{yann2025semioccam,
-      title={SemiOccam: A Robust Semi-Supervised Image Recognition Network Using Sparse Labels}, 
-      author={Rui Yann and Tianshuo Zhang and Xianglei Xing},
-      year={2025},
-      eprint={2506.03582},
-      archivePrefix={arXiv},
-      primaryClass={cs.CV},
-      url={https://arxiv.org/abs/2506.03582}
-}
-```
-
-## Todo
-
-- [x] translate to English
-- [ ] add stl10 duplication code
-- [ ] add pseudo-label into pipeline
-
-## Project Structure
-
-```
-SemiOccam/
-├── README.md                    # Project documentation
-├── requirements.txt             # Python dependencies
-├── .gitignore                   # Git ignore file
-├── LICENSE                      # Apache LICENSE
-├── src/                         # Source code directory
-│   ├── __init__.py
-│   ├── config/                  # Configuration files
-│   │   ├── __init__.py
-│   │   └── config.py           # Project configuration
-│   ├── data/                    # Data processing module
-│   │   ├── __init__.py
-│   │   └── data_loader.py      # Data loader
-│   ├── models/                  # Model definitions
-│   │   ├── __init__.py
-│   │   └── sgmm_core.py        # SGMM core implementation
-│   └── utils/                   # Utility functions
-│       ├── __init__.py
-│       └── utils.py            # General utilities
-├── scripts/                     # Execution scripts
-│   ├── extract_features.py     # Feature extraction script
-│   └── train_sgmm.py          # Training script
-├── data/                        # Data directory
-│   ├── cifar-10-batches-py/    # CIFAR-10 data
-│   ├── cifar-100-python/       # CIFAR-100 data
-│   └── vit/                    # ViT features
-│       ├── cifar10/
-│       ├── cifar100/
-│       └── stl10/
-└── experiment.ipynb        # Experiment notebook
-```
-
-## Quick Start
-
-### 1. Install dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-
-### 2. Jupyter experiments
-
-```bash
-jupyter lab experiment.ipynb
-```
-
-## Main Features
-
-- **Pretrained ViT feature extraction**: Extract high-quality image features using DINOv2 pretrained Vision Transformer
-- **Semi-supervised learning**: Combine a small amount of labeled data with a large amount of unlabeled data for learning
-- **Gaussian Mixture Model**: Model the feature space using GMM
-- **Multi-dataset support**: Supports CIFAR-10, CIFAR-100, and STL-10 datasets
-- **Configurable design**: Easy to adjust parameters and extend
-
-## Configuration
-
-The main configuration file is located at `src/config/config.py`, including:
-
-- **Data config**: Dataset type, path, batch size, etc.
-- **Model config**: Number of PCA components, number of GMM components, convergence threshold, etc.
-- **ViT config**: Pretrained model selection, device configuration, etc.
-
-## Dependencies
-
-Main dependencies include:
-
-- PyTorch
-- timm (PyTorch Image Models)
-- scikit-learn
-- numpy
-- tqdm
-- datasets (for CleanSTL-10 loading from huggingface)
-
-See `requirements.txt` for details.
-
-## License
-
-Apache License
+If you use this code or CleanSTL-10, please cite the SemiOccam paper.
